@@ -1,4 +1,4 @@
-# OpenMadurAI ML Engineering Toolkit
+# ML Engineering Toolkit
 
 A browser-native, zero-backend suite of deterministic ML engineering calculators built with HTML5, CSS3, Vanilla ES6+ JavaScript, Chart.js, and Lucide Icons.
 
