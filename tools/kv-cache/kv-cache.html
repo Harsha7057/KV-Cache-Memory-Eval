@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KV-Cache Memory Estimator — OpenMadurAI ML Engineering Toolkit</title>
+  <meta name="description" content="Calculate LLM inference KV-cache memory across GQA/MHA/MQA architectures, context lengths, batch sizes, and FP16/BF16/FP8/Q8_0/Q4_0 formats." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../../assets/css/style.css" />
+  <script defer src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <script defer src="../../assets/js/app.js"></script>
+  <script defer src="./kv-cache-engine.js"></script>
+  <script defer src="./kv-cache.js"></script>
+</head>
+<body data-root="../../" data-active-module="kv-cache">
+  <header id="site-header"></header>
+
+  <main class="page-shell">
+    <div class="page-hero">
+      <div>
+        <div class="eyebrow">
+          <i data-lucide="cpu"></i>
+          <span>Module 01 · Inference Memory Planning</span>
+        </div>
+        <h1 class="page-title">Context Window &amp; KV-Cache Memory Estimator</h1>
+        <p class="page-subtitle">
+          Estimate autoregressive LLM KV-cache footprint and total runtime memory consumption across transformer
+          architectures, batch sizes, and block-quantized cache precisions.
+        </p>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn btn-ghost" id="btn-example">
+          <i data-lucide="sparkles"></i>
+          <span>Load Example</span>
+        </button>
+        <button type="button" class="btn btn-ghost" id="btn-reset">
+          <i data-lucide="rotate-ccw"></i>
+          <span>Reset</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-copy">
+          <i data-lucide="copy"></i>
+          <span id="btn-copy-label">Copy Results</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="workspace-grid">
+      <!-- LEFT COLUMN: CONFIGURATION INPUTS -->
+      <section class="panel-stack" aria-label="Configuration inputs">
+        <!-- A. Model Architecture -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <i data-lucide="network"></i>
+              <span>Model Architecture</span>
+            </h2>
+            <span class="card-meta" id="badge-attention-type">GQA 4:1</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group span-2">
+              <div class="label-row">
+                <label for="input-preset">
+                  Model Preset
+                  <button type="button" class="tooltip-trigger" aria-label="Model preset info">?
+                    <span class="tooltip-box">Select a representative architecture preset or choose Custom to enter exact values from a model's config.json.</span>
+                  </button>
+                </label>
+              </div>
+              <select id="input-preset"></select>
+              <div class="preset-note" id="preset-note"></div>
+            </div>
+
+            <div class="form-group">
+              <label for="input-layers">
+                Transformer Layers
+                <button type="button" class="tooltip-trigger" aria-label="Transformer layers info">?
+                  <span class="tooltip-box">Number of decoder transformer blocks (num_hidden_layers). Each layer maintains its own K and V tensors.</span>
+                </button>
+              </label>
+              <input type="number" id="input-layers" min="1" step="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-hidden-dim">
+                Hidden Dimension
+                <button type="button" class="tooltip-trigger" aria-label="Hidden dimension info">?
+                  <span class="tooltip-box">Model embedding / residual stream width (hidden_size). Used to derive Head Dim unless manual override is enabled.</span>
+                </button>
+              </label>
+              <input type="number" id="input-hidden-dim" min="1" step="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-attn-heads">
+                Attention Heads (Q)
+                <button type="button" class="tooltip-trigger" aria-label="Attention heads info">?
+                  <span class="tooltip-box">Number of query attention heads (num_attention_heads).</span>
+                </button>
+              </label>
+              <input type="number" id="input-attn-heads" min="1" step="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-kv-heads">
+                KV Heads
+                <button type="button" class="tooltip-trigger" aria-label="KV heads info">?
+                  <span class="tooltip-box">Number of Key/Value heads (num_key_value_heads). Equal to Q heads in MHA, fewer in GQA, and 1 in MQA.</span>
+                </button>
+              </label>
+              <input type="number" id="input-kv-heads" min="1" step="1" />
+            </div>
+
+            <div class="form-group span-2">
+              <div class="label-row">
+                <label for="input-head-dim">
+                  Head Dimension
+                  <button type="button" class="tooltip-trigger" aria-label="Head dimension info">?
+                    <span class="tooltip-box">Dimension per attention head. Automatically Hidden Dim / Attention Heads unless overridden (e.g., Gemma-2 uses explicit head_dim = 256).</span>
+                  </button>
+                </label>
+                <label class="inline-toggle" for="input-manual-head-dim">
+                  <input type="checkbox" id="input-manual-head-dim" />
+                  <span>Manual override</span>
+                </label>
+              </div>
+              <input type="number" id="input-head-dim" min="1" step="1" readonly />
+              <span class="field-hint" id="head-dim-hint">Auto-computed as Hidden Dimension / Attention Heads.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- B. Inference Configuration -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <i data-lucide="sliders-horizontal"></i>
+              <span>Inference Configuration</span>
+            </h2>
+            <span class="card-meta">Runtime &amp; Hardware</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group span-2">
+              <label for="input-context-length">
+                Context Length (Tokens)
+                <button type="button" class="tooltip-trigger" aria-label="Context length info">?
+                  <span class="tooltip-box">Total sequence length stored in the KV-cache per request (prompt + generated tokens). Binary K = 1,024 tokens (e.g., 8K = 8,192).</span>
+                </button>
+              </label>
+              <div class="segmented-control" id="context-presets" role="group" aria-label="Context length presets">
+                <button type="button" class="seg-btn" data-context="2048">2K</button>
+                <button type="button" class="seg-btn" data-context="4096">4K</button>
+                <button type="button" class="seg-btn" data-context="8192">8K</button>
+                <button type="button" class="seg-btn" data-context="16384">16K</button>
+                <button type="button" class="seg-btn" data-context="32768">32K</button>
+                <button type="button" class="seg-btn" data-context="custom">Custom</button>
+              </div>
+              <input type="number" id="input-context-length" min="1" step="1" style="margin-top: 6px;" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-batch-size">
+                Batch Size
+                <button type="button" class="tooltip-trigger" aria-label="Batch size info">?
+                  <span class="tooltip-box">Number of concurrent sequences sharing GPU/memory at this context length. Scales KV-cache linearly.</span>
+                </button>
+              </label>
+              <input type="number" id="input-batch-size" min="1" step="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-precision">
+                KV-Cache Precision
+                <button type="button" class="tooltip-trigger" aria-label="KV cache precision info">?
+                  <span class="tooltip-box">Storage format for cached K/V tensors. Q8_0 and Q4_0 include GGML 32-element block scale metadata (2-byte FP16 scale per block).</span>
+                </button>
+              </label>
+              <select id="input-precision"></select>
+            </div>
+
+            <div class="form-group span-2">
+              <div class="preset-note" id="precision-note"></div>
+            </div>
+
+            <div class="form-group">
+              <label for="input-available-gb">
+                Available Memory (GB)
+                <button type="button" class="tooltip-trigger" aria-label="Available memory info">?
+                  <span class="tooltip-box">Total target memory budget for this device (e.g., 24 GB for RTX 4090, 64 GB for Apple Unified Memory).</span>
+                </button>
+              </label>
+              <input type="number" id="input-available-gb" min="0.1" step="any" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-memory-type">
+                Memory Type
+                <button type="button" class="tooltip-trigger" aria-label="Memory type info">?
+                  <span class="tooltip-box">Target memory pool architecture. Affects headroom advisories and OS/driver reservation guidance.</span>
+                </button>
+              </label>
+              <select id="input-memory-type"></select>
+            </div>
+
+            <div class="form-group span-2">
+              <label for="input-gb-unit">
+                Input GB Unit Convention
+                <button type="button" class="tooltip-trigger" aria-label="GB unit convention info">?
+                  <span class="tooltip-box">GPU VRAM specs (e.g. 24 GB) physically use binary GiB (1024^3 bytes). Switch to Decimal SI (1000^3 bytes) if entering OS/disk file sizes.</span>
+                </button>
+              </label>
+              <select id="input-gb-unit">
+                <option value="binary">Binary GiB-equivalent (1 GB input = 1 GiB = 1024^3 B — GPU VRAM standard)</option>
+                <option value="decimal">Decimal SI GB (1 GB input = 1000^3 B = 0.9313 GiB — disk/SI standard)</option>
+              </select>
+            </div>
+
+            <div class="form-group span-2">
+              <div class="preset-note" id="memory-type-note"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- C. Optional Memory & Thresholds -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <i data-lucide="hard-drive"></i>
+              <span>Optional Memory &amp; Fit Thresholds</span>
+            </h2>
+            <span class="card-meta">Leave empty for 0</span>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label for="input-weights-gb">
+                Model Weight Memory (GB)
+                <button type="button" class="tooltip-trigger" aria-label="Model weight memory info">?
+                  <span class="tooltip-box">Optional static memory occupied by loaded model weights (depends on parameter count and weight quantization). Leave empty to isolate KV-cache.</span>
+                </button>
+              </label>
+              <input type="number" id="input-weights-gb" min="0" step="any" placeholder="Optional (e.g. 14.96)" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-overhead-gb">
+                Runtime Overhead (GB)
+                <button type="button" class="tooltip-trigger" aria-label="Runtime overhead info">?
+                  <span class="tooltip-box">Optional inference engine overhead: CUDA/Metal context, activation scratchpads, cuBLAS workspaces, and PyTorch allocator buffers.</span>
+                </button>
+              </label>
+              <input type="number" id="input-overhead-gb" min="0" step="any" placeholder="Optional (e.g. 1.25)" />
+            </div>
+
+            <div class="form-group span-2">
+              <label for="input-reserved-gb">
+                Additional Reservation (GB)
+                <button type="button" class="tooltip-trigger" aria-label="Additional reservation info">?
+                  <span class="tooltip-box">Optional safety margin for OS compositor, display driver, LoRA adapters, or dynamic batch spikes.</span>
+                </button>
+              </label>
+              <input type="number" id="input-reserved-gb" min="0" step="any" placeholder="Optional (e.g. 1.00)" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-warn-pct">
+                Yellow Warning Threshold (%)
+                <button type="button" class="tooltip-trigger" aria-label="Warning threshold info">?
+                  <span class="tooltip-box">Utilization percentage above which status turns YELLOW (memory constrained). Default: 80%.</span>
+                </button>
+              </label>
+              <input type="number" id="input-warn-pct" min="1" max="99" step="1" />
+            </div>
+
+            <div class="form-group">
+              <label for="input-crit-pct">
+                Red Exceeded Threshold (%)
+                <button type="button" class="tooltip-trigger" aria-label="Critical threshold info">?
+                  <span class="tooltip-box">Utilization percentage above which status turns RED (exceeds budget). Default: 100%.</span>
+                </button>
+              </label>
+              <input type="number" id="input-crit-pct" min="2" max="100" step="1" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: RESULTS DASHBOARD -->
+      <section class="panel-stack" aria-label="Estimation results">
+        <!-- Errors / Warnings -->
+        <div id="error-banner" class="alert-banner alert-error is-hidden" role="alert">
+          <i data-lucide="alert-octagon"></i>
+          <div id="error-list"></div>
+        </div>
+
+        <div id="warning-banner" class="alert-banner alert-warn is-hidden" role="status">
+          <i data-lucide="alert-triangle"></i>
+          <div id="warning-list"></div>
+        </div>
+
+        <!-- Fit Status Card -->
+        <div id="fit-status-card" class="status-banner status-green">
+          <div style="flex: 1 1 320px;">
+            <div class="status-headline">
+              <span class="status-dot" aria-hidden="true"></span>
+              <span class="status-label" id="status-headline">Fits Comfortably</span>
+            </div>
+            <div class="status-desc" id="status-detail"></div>
+            <div class="util-bar-wrap" id="util-bar" aria-label="Memory utilization breakdown bar"></div>
+          </div>
+          <div class="status-disclaimer">
+            Planning indicator only — not a guarantee against out-of-memory (OOM) errors. Real runtimes also
+            require transient prefill activations, kernel workspaces, paged-block rounding, and allocator headroom.
+          </div>
+        </div>
+
+        <!-- KPI Summary Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card kpi-highlight">
+            <div class="kpi-label">KV-Cache Memory</div>
+            <div class="kpi-value" id="kpi-kv-gib">—</div>
+            <div class="kpi-sub" id="kpi-kv-mib">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Total Estimated</div>
+            <div class="kpi-value" id="kpi-total-gib">—</div>
+            <div class="kpi-sub" id="kpi-total-mib">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Remaining Memory</div>
+            <div class="kpi-value" id="kpi-remaining-gib">—</div>
+            <div class="kpi-sub" id="kpi-remaining-mib">—</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Utilization</div>
+            <div class="kpi-value" id="kpi-util-pct">—</div>
+            <div class="kpi-sub" id="kpi-avail-gib">—</div>
+          </div>
+        </div>
+
+        <!-- Chart.js Visualizations -->
+        <div class="charts-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">
+                <i data-lucide="pie-chart"></i>
+                <span>Memory Composition (GiB)</span>
+              </h2>
+              <span class="card-meta" id="chart-breakdown-meta">4 components</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="chart-breakdown"></canvas>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2 class="card-title">
+                <i data-lucide="trending-up"></i>
+                <span>Context Window Scaling</span>
+              </h2>
+              <span class="card-meta">2K – 32K vs Budget</span>
+            </div>
+            <div class="chart-box">
+              <canvas id="chart-scaling"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Detailed Breakdown Table -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <i data-lucide="table"></i>
+              <span>Detailed Memory Accounting</span>
+            </h2>
+            <span class="card-meta">Binary Units (1 GiB = 1,024 MiB)</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Component</th>
+                  <th class="num">MiB</th>
+                  <th class="num">GiB</th>
+                  <th class="num">Share of Budget</th>
+                  <th>Engineering Note</th>
+                </tr>
+              </thead>
+              <tbody id="breakdown-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Formula & Quantization Audit -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              <i data-lucide="function-square"></i>
+              <span>Calculation Audit &amp; Quantization Telemetry</span>
+            </h2>
+            <span class="card-meta" id="audit-precision-tag">FP16</span>
+          </div>
+          <div class="formula-box" id="formula-audit"></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- EDUCATIONAL REFERENCE SECTION -->
+    <section class="edu-section" aria-label="Engineering reference and concepts">
+      <div class="edu-header">
+        <h2>Engineering Concepts &amp; Architecture Reference</h2>
+        <p>How transformer attention caches scale in production inference and why precision &amp; head sharing matter.</p>
+      </div>
+
+      <div class="edu-grid">
+        <article class="edu-card">
+          <h3><i data-lucide="database"></i> What is a KV-Cache?</h3>
+          <p>
+            During autoregressive generation, an LLM produces one token per step. Without caching, computing attention
+            for token <em>t</em> would require recomputing the Key (K) and Value (V) projections for all
+            <em>t &minus; 1</em> preceding tokens at every layer.
+          </p>
+          <p>
+            The <strong>KV-cache</strong> stores those previously computed K and V vectors in memory so each decode
+            step only projects the newest token and appends its K/V slice, trading memory capacity for massive compute savings.
+          </p>
+        </article>
+
+        <article class="edu-card">
+          <h3><i data-lucide="layers"></i> Why Do Key &amp; Value Tensors Consume Memory?</h3>
+          <p>
+            Every transformer layer stores two distinct tensors per token per active sequence: one Key tensor and one
+            Value tensor (the factor of <strong>2</strong> in the formula).
+          </p>
+          <p>
+            Across <em>L</em> layers, <em>H<sub>kv</sub></em> heads, and head dimension <em>D<sub>head</sub></em>, a
+            single token adds <code>2 &times; L &times; H<sub>kv</sub> &times; D<sub>head</sub></code> elements—repeated
+            independently for every item in the batch.
+          </p>
+        </article>
+
+        <article class="edu-card">
+          <h3><i data-lucide="maximize-2"></i> Why Does Context Length Affect Memory?</h3>
+          <p>
+            KV-cache memory grows <strong>linearly</strong> with context length <em>S</em> (prompt + generated tokens)
+            and batch size <em>B</em>. Doubling context from 8K to 16K or batch size from 1 to 2 doubles KV-cache VRAM.
+          </p>
+          <p>
+            Unlike static model weights, KV-cache scales dynamically with workload. At 32K–128K contexts or high
+            concurrency, the KV-cache frequently exceeds the size of the model weights themselves.
+          </p>
+        </article>
+
+        <article class="edu-card">
+          <h3><i data-lucide="git-merge"></i> How GQA &amp; MQA Reduce KV-Cache Size</h3>
+          <p>
+            Classic <strong>Multi-Head Attention (MHA)</strong> keeps one K/V head per query head (1:1).
+            <strong>Multi-Query Attention (MQA)</strong> shares a single K/V head across all query heads.
+          </p>
+          <p>
+            <strong>Grouped-Query Attention (GQA)</strong> sits in between—for example, Llama-3.1 8B uses 32 query heads
+            sharing 8 KV heads (4:1), cutting KV-cache memory by <strong>75%</strong> compared to MHA with minimal
+            quality impact.
+          </p>
+        </article>
+
+        <article class="edu-card span-2">
+          <h3><i data-lucide="binary"></i> How KV-Cache Quantization Helps (and Why Block Metadata Matters)</h3>
+          <p>
+            Storing K and V tensors in <strong>FP8</strong> (1 byte/element) halves KV-cache footprint relative to
+            FP16/BF16 (2 bytes/element). Integer block formats like <strong>Q8_0</strong> and <strong>Q4_0</strong>
+            compress further, but real implementations do not pack elements without overhead.
+          </p>
+          <p>
+            In GGML's block layout, every 32 elements share an FP16 (2-byte) scale factor:
+            <strong>Q8_0</strong> uses 32 + 2 = <strong>34 bytes per 32 elements</strong> (<code>1.0625 B/elem</code>,
+            +6.25% metadata over naive 8-bit), and <strong>Q4_0</strong> uses 16 + 2 = <strong>18 bytes per 32 elements</strong>
+            (<code>0.5625 B/elem</code>, +12.50% metadata over naive 4-bit). Modeling block metadata prevents
+            underestimating memory at tight VRAM margins.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer id="site-footer"></footer>
+</body>
+</html>
